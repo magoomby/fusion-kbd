@@ -177,6 +177,20 @@ def _build_preset_key_indices():
 
 MARQUEE_INDEX, RAINBOW_INDEX, CIRCLE_INDEX, ALL_KEY_IDS = _build_preset_key_indices()
 
+# Precomputed key centers in keyboard unit coordinates (width 19.0u, height 6.0u)
+def _build_key_physical_centers():
+    centers = {}
+    for r_idx, row in enumerate(KEYBOARD_LAYOUT):
+        x = 0.0
+        for item in row:
+            w = item[1]
+            if item[2]:
+                centers[item[2]] = (x + w / 2.0, r_idx + 0.5)
+            x += w
+    return centers
+
+KEY_PHYSICAL_CENTERS = _build_key_physical_centers()
+
 def load_profiles():
     if os.path.exists(PROFILES):
         try:
@@ -688,12 +702,70 @@ class KeyboardPreview(Gtk.DrawingArea):
                         c = base_hw
                     return (c[0] * intensity, c[1] * intensity, c[2] * intensity)
 
-                # Mode 4, 6, 7: Reactive
+                # Modes 4, 6, 7: Keypress reactive animations
+                # Simulated keypress sequence typing "hello10" very slowly
                 if mode in (4, 6, 7):
-                    rate = 0.5 + speed_inv * 0.8
-                    pulse = 0.5 + 0.5 * math.sin(t * rate * 3.0 + center_x_ratio * 4.0)
-                    intensity = (0.2 + 0.8 * pulse) * bright_scale
-                    return (base_hw[0] * intensity, base_hw[1] * intensity, base_hw[2] * intensity)
+                    keypress_chars = ['h', 'e', 'l', 'l', 'o', '1', '0']
+                    step_interval = 1.3 + speed_inv * 2.0  # Slow typing tempo
+                    cycle_period = len(keypress_chars) * step_interval
+                    curr_cycle_t = t % cycle_period
+
+                    # Check recent keypress events in the current and previous cycle
+                    active_events = []
+                    for cycle_offset in (0.0, cycle_period):
+                        eff_t = curr_cycle_t + cycle_offset
+                        for step_idx, char_key in enumerate(keypress_chars):
+                            press_t = (step_idx * step_interval) + cycle_offset
+                            age = eff_t - press_t
+                            if 0.0 <= age <= 4.0:
+                                active_events.append((char_key, age))
+
+                    if col_code in (0, 8):
+                        chosen_c = hue_to_rgb(center_x_ratio)
+                    else:
+                        chosen_c = base_hw
+
+                    # Mode 7: Flash (keypress)
+                    # Each time a key is pressed it slowly ramps up in brightness until fully bright, then turns off abruptly
+                    if mode == 7:
+                        ramp_duration = 0.85
+                        max_intensity = 0.05
+                        for char_key, age in active_events:
+                            if char_key == key_id and age < ramp_duration:
+                                ramp = age / ramp_duration  # Slowly ramps up to fully bright (1.0)
+                                max_intensity = max(max_intensity, ramp)
+                        intensity = max_intensity * bright_scale
+                        return (chosen_c[0] * intensity, chosen_c[1] * intensity, chosen_c[2] * intensity)
+
+                    # Mode 4: Fade (keypress)
+                    # Opposite of flash: starts bright when pressed and dims until off
+                    if mode == 4:
+                        fade_duration = 1.2
+                        max_intensity = 0.05
+                        for char_key, age in active_events:
+                            if char_key == key_id and age < fade_duration:
+                                fade = 1.0 - (age / fade_duration)  # Starts bright, dims to off
+                                max_intensity = max(max_intensity, fade)
+                        intensity = max_intensity * bright_scale
+                        return (chosen_c[0] * intensity, chosen_c[1] * intensity, chosen_c[2] * intensity)
+
+                    # Mode 6: Ripple (keypress)
+                    # Quantized circle expands from each pressed key until it runs off the edge of the keyboard.
+                    # Circle is 2 keys wide (d <= R < d + 2.0). Each key is either fully bright or off.
+                    if mode == 6:
+                        wave_speed = 7.0 + speed_inv * 12.0  # Key units per second
+                        ring_width = 2.0  # 2 keys wide
+                        is_lit = False
+                        k_center = KEY_PHYSICAL_CENTERS.get(key_id, (center_x_norm * 19.0, center_y_norm * 6.0))
+                        for char_key, age in active_events:
+                            origin_center = KEY_PHYSICAL_CENTERS.get(char_key, (9.5, 3.0))
+                            d = math.hypot(k_center[0] - origin_center[0], k_center[1] - origin_center[1])
+                            r_front = age * wave_speed
+                            if (d <= r_front) and (r_front < d + ring_width):
+                                is_lit = True
+                                break
+                        intensity = (1.0 if is_lit else 0.05) * bright_scale
+                        return (chosen_c[0] * intensity, chosen_c[1] * intensity, chosen_c[2] * intensity)
 
             return (0.2, 0.2, 0.25)
 
